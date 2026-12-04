@@ -1,61 +1,215 @@
-# Why we chose this Red Hat lab setup
+# Running Red Hat Linux 6.2 in QEMU on Windows
 
-Our course project studies CVE-2000-0573, a formatting bug in the WU-FTPD file-transfer server. We wanted a historical system we could identify precisely, boot repeatedly, and observe from our own laptops. Red Hat Linux 6.2 was a useful choice because published accounts identify a specific WU-FTPD build on that release, and Red Hat published an advisory naming the package that fixed the bug. That gives us two versions we can compare. [Red Hat security advisory, June 2000](https://lwn.net/2000/0629/a/rh-wuftpd.php3)
+Our team used QEMU 11.1.0 on Windows to run Red Hat Linux 6.2 (Zoot). Ubuntu in WSL 2 provided a second terminal for checking connectivity.
 
-For commands, follow the [QEMU setup guide](qemu-redhat-setup.md). The recorded results at the end of this page are what we verified. The installer choices below also explain the team's recommended settings where we did not capture the final checkbox state.
+**Already installed Red Hat?** Go straight to [Start the installed VM](#start-the-installed-vm). Your installation lives in `redhat62.qcow2`.
 
-## Host, guest, and virtual hardware
-
-| Choice | Reason |
+| Where to type | What happens there |
 |---|---|
-| QEMU on Windows; Ubuntu in WSL 2 | Our laptop already ran Windows and WSL. QEMU could emulate the older PC hardware, while Ubuntu provided a separate terminal for observing the VM. We recorded QEMU 11.1.0 so teammates can compare their setup if behavior differs. |
-| Red Hat Linux 6.2 “Zoot,” English i386 installation CD | This is the historical release for 32-bit Intel-compatible PCs. The i386 installation disc contains the operating system; the similarly named documentation and source discs serve different purposes. |
-| PC machine, Pentium CPU, software emulation (`tcg`) | These choices give the old installer a familiar PC and processor model. Software emulation lets teammates request the same guest CPU even when their Windows PCs have different processors. |
-| 128 MB RAM and a 4 GB virtual IDE disk | This gave our text-mode installation enough room to complete. IDE is a disk interface the installer recognized as `hda`. These are values that worked for our VM, rather than minimum requirements. |
-| QCOW2 disk and one-time CD boot | QCOW2 stores the guest disk in a file that grows as data is written. Booting the CD once starts the installer; subsequent boots use the installed disk. |
+| Windows Command Prompt (`cmd.exe`) | Create the virtual disk and launch QEMU. |
+| Red Hat console (the QEMU window) | Configure Red Hat, check its network address, and shut it down. |
+| Ubuntu terminal (WSL 2) | Find the Windows gateway and check the forwarded FTP connection. |
 
-[QEMU system options](https://www.qemu.org/docs/master/system/invocation.html) · [Red Hat Linux 6.2 installation guide](https://legacy.redhat.com/pub/redhat/linux/6.2/en/doc/RH-DOCS/pdf/rh62ig.pdf)
+See [Lab design decisions](lab-design-decisions.md) for the reasons behind these choices.
 
-## Installer and disk choices
+## First installation
 
-We chose the text installer and **Custom** so we could select packages for a server and use it entirely from the console. Disk Druid let us review sizes and mount points on one screen. Initializing the partition table made sense because we had just created an empty virtual disk.
+### 1. Prepare the files on Windows
 
-| Partition | Reason |
+Install [QEMU for Windows](https://www.qemu.org/download/#windows). Open **Command Prompt** and check the installation:
+
+```cmd
+"C:\Program Files\qemu\qemu-system-i386.exe" --version
+```
+
+Create a folder for the VM:
+
+```cmd
+mkdir "%USERPROFILE%\wuftpd-lab"
+cd /d "%USERPROFILE%\wuftpd-lab"
+```
+
+Place `redhat-6.2-i386.iso` in this folder. The [historical release archive](https://rpmfind.net/linux/redhat-archive/6.2/en/iso/i386/) also lists documentation and source discs. Choose the i386 installation ISO.
+
+Create the virtual hard disk once:
+
+```cmd
+if not exist redhat62.qcow2 "C:\Program Files\qemu\qemu-img.exe" create -f qcow2 redhat62.qcow2 4G
+```
+
+The `if not exist` check preserves an existing disk with that name. The ISO is the installation CD. The QCOW2 file is the hard disk where Red Hat saves the operating system and your changes.
+
+### 2. Start the installer
+
+In **Windows Command Prompt**, from the lab folder, paste this as one line:
+
+```cmd
+"C:\Program Files\qemu\qemu-system-i386.exe" -machine pc -accel tcg -cpu pentium -m 128 -drive file=redhat62.qcow2,format=qcow2,if=ide -cdrom redhat-6.2-i386.iso -boot once=d -nic none
+```
+
+| Part of the command | Meaning |
 |---|---|
-| `/boot`, 16 MB, Linux native | Keeps the kernel and startup files near the beginning of the disk, a practical choice for the BIOS and boot loader of that era. |
-| Swap, 128 MB, no mount point | Provides disk space Linux can use when memory is tight. We chose the same size as the guest's RAM. Swap does not hold a directory of files. |
-| `/`, Linux native, grow to fill | Holds the operating system, programs, and logs. Giving it the remaining space avoids guessing how large each directory will grow. |
+| `"C:\Program Files\qemu\qemu-system-i386.exe"` | Starts QEMU's emulator for a 32-bit x86 PC. The quotes handle the space in `Program Files`. |
+| `-machine pc` | Selects the emulated PC motherboard and chipset. |
+| `-accel tcg` | Uses QEMU's software CPU emulator. |
+| `-cpu pentium` | Presents a Pentium processor to Red Hat. |
+| `-m 128` | Gives the VM 128 MiB of RAM. |
+| `-drive file=redhat62.qcow2,format=qcow2,if=ide` | Attaches the saved disk file as an IDE hard drive. Red Hat sees it as `hda`. |
+| `-cdrom redhat-6.2-i386.iso` | Inserts the installation ISO into the virtual CD drive. |
+| `-boot once=d` | Boots from the CD on the first startup of this QEMU session. |
+| `-nic none` | Runs the installer with the virtual network adapter disabled. |
 
-We selected the virtual disk `hda` for all three partitions and formatted the two Linux filesystems. We skipped the optional bad-block scan on the freshly created disk image. [Red Hat installation guide, §§4.4–4.5](https://legacy.redhat.com/pub/redhat/linux/6.2/en/doc/RH-DOCS/pdf/rh62ig.pdf)
+### 3. Install Red Hat in the QEMU window
 
-## Boot choices and the fix we actually needed
+1. At the CD's `boot:` prompt, type `text` and press **Enter**.
+2. Choose **Custom** installation, then **Disk Druid**.
+3. Select the newly created virtual disk, `hda`. Initializing its partition table is appropriate for this empty disk. If you expected to boot an existing installation, stop here and use the startup command below.
+4. Create the three partitions in the table.
+5. Format the two Linux native partitions, `/boot` and `/`.
+6. Install **LILO**, the boot loader, in the master boot record of `/dev/hda`. Keep `linux` as the default boot label.
+7. Set the hostname to `wuftpd-lab` and choose a root password. For the package selection in our notes, choose **Anonymous FTP Server**, **Networked Workstation**, and **Development**.
+8. Finish the installation and skip the optional rescue floppy.
 
-We installed LILO in the virtual disk's master boot record because Red Hat was the only OS on that disk. We kept the default label `linux` and LILO's linear disk-addressing option. We skipped the rescue floppy because we retained the installation ISO and could copy the powered-off disk for recovery.
+| Mount point | Type | Size |
+|---|---|---|
+| `/boot` | Linux native | 16 MB |
+| Leave blank | Linux swap | 128 MB |
+| `/` | Linux native | Remaining space. Select **Grow to fill disk**. |
 
-Initially we left the kernel options empty. On the first reboot, the guest repeatedly printed `hda: lost interrupt` during disk detection. Entering `linux noapic` at the LILO prompt let it reach login. We made that one change permanent in `/etc/lilo.conf`, ran `/sbin/lilo` to apply it, and verified an unattended boot. That before-and-after result is why this setting belongs in our guide. In the editor, **Shift+O** simply opens a blank line above the first line; it has no effect on the boot setting itself.
+## Start the installed VM
 
-## Accounts, peripherals, and packages
+Choose one startup mode per session. Both commands use the same saved disk. Close the previous QEMU session before opening the disk again.
 
-| Installer choice | Reason |
+### Offline startup
+
+In **Windows Command Prompt**:
+
+```cmd
+cd /d "%USERPROFILE%\wuftpd-lab"
+"C:\Program Files\qemu\qemu-system-i386.exe" -machine pc -accel tcg -cpu pentium -m 128 -drive file=redhat62.qcow2,format=qcow2,if=ide -nic none
+```
+
+This boots from the hard disk. If you see the **language selection and partitioning screens** again, you have reached the CD installer. Close QEMU before making disk changes, then use the command above. A **new network hardware** prompt during a networked boot is different. It lets you configure the adapter on the installed system.
+
+### Networked startup for WSL
+
+**1. Find the Windows gateway from WSL Ubuntu.** Our WSL installation used NAT networking. In the **Ubuntu terminal**, run:
+
+```sh
+ip -4 route show default
+```
+
+Our output was:
+
+```text
+default via 172.19.112.1 dev eth0 proto kernel onlink
+```
+
+The address after `via` is the one to use below. It can differ between laptops or change after a restart.
+
+**2. Launch QEMU from Windows Command Prompt.** If your gateway differs, replace `172.19.112.1` with your address. Paste the QEMU command as one line:
+
+```cmd
+cd /d "%USERPROFILE%\wuftpd-lab"
+"C:\Program Files\qemu\qemu-system-i386.exe" -machine pc -accel tcg -cpu pentium -m 128 -drive file=redhat62.qcow2,format=qcow2,if=ide -netdev user,id=net0,hostfwd=tcp:172.19.112.1:2121-:21 -device ne2k_pci,netdev=net0
+```
+
+| Network option | What it does |
 |---|---|
-| English and a keyboard layout matching the physical keyboard | Makes prompts and typed commands predictable. Teammates can choose the layout they actually type on. |
-| Hostname `wuftpd-lab`; local timezone; hardware clock in UTC | The hostname identifies the VM in prompts and logs. The timezone controls displayed time; UTC gives the emulated clock a consistent reference. |
-| Generic three-button PS/2 mouse; three-button emulation off | Describes the mouse presented by QEMU. The extra option is for simulating a middle button on a two-button mouse. |
-| Local accounts, root password, shadow passwords | A regular account is sufficient for routine use. Root handles system changes. Shadow passwords restrict access to stored password hashes. |
-| Historical MD5 password option; network authentication off | MD5 was an option offered by this release and is obsolete today. Local accounts cover this lab, which has no NIS, LDAP, or Kerberos infrastructure. |
-| Anonymous FTP Server | Installs support for the service we are studying. We checked the installed server and anonymous FTP support separately, then tested an ordinary guest login. |
-| Networked Workstation and Development groups | We selected these for network utilities and planned code analysis. Individual compiler or debugger packages should be checked before a task that needs them. |
-| Desktop, dial-up, multimedia, extra servers, and “Everything” omitted from the proposed selection | The guest serves files and is administered from a console. It has no modem, audio workload, or desktop requirement. A personal workstation from the same period might reasonably use a different selection. |
+| `-netdev user,id=net0` | Creates QEMU's private network and names it `net0`. |
+| `hostfwd=tcp:172.19.112.1:2121-:21` | Forwards connections received on Windows at `172.19.112.1`, TCP port `2121`, to the guest's FTP port `21`. |
+| `-device ne2k_pci,netdev=net0` | Connects an emulated PCI network card to `net0`. Red Hat recognized it as **Realtek RTL-8029(AS)**. |
 
-[Red Hat installation guide, §§4.8–4.11](https://legacy.redhat.com/pub/redhat/linux/6.2/en/doc/RH-DOCS/pdf/rh62ig.pdf)
+**3. Configure the adapter in Red Hat.** When Red Hat detects the Realtek card, choose **Configure**, answer **Yes** to setting up networking, and select **dynamic IP configuration (BOOTP/DHCP)**. Enable activation at boot if prompted.
 
-## What our checks established
+Log in to **Red Hat** as root and check the address:
 
-| Observation | What it established |
+```sh
+/sbin/ifconfig eth0
+```
+
+Our VM reported `inet addr:10.0.2.15`. If you see only `127.0.0.1`, that is the guest's loopback address. List all interfaces with:
+
+```sh
+/sbin/ifconfig -a
+```
+
+If `eth0` is missing, check that you used the networked startup command with `ne2k_pci`. The offline command disables the adapter.
+
+**4. Check FTP from WSL Ubuntu.** With Red Hat running, open the **Ubuntu terminal** and use your Windows gateway and forwarded port:
+
+```sh
+nc -v 172.19.112.1 2121
+```
+
+Look for a line beginning with `220` and containing the WU-FTPD server name or version. That greeting is the evidence to capture for a WSL-to-guest FTP connection. Type `QUIT` and press **Enter** to disconnect. The team recorded the guest address and a local FTP login. A greeting captured in WSL is still pending.
+
+## Fix a repeating `hda: lost interrupt` message
+
+Use this section if the message repeats during disk detection. On our VM, we tested a boot option once before saving it.
+
+1. Hold **Shift** as LILO starts. At the `boot:` prompt, type `linux noapic` and press **Enter**.
+2. If Red Hat reaches login, log in as `root`. Back up the boot configuration once:
+
+   ```sh
+   cp -p /etc/lilo.conf /etc/lilo.conf.bak
+   ```
+
+3. Open the file at the first line:
+
+   ```sh
+   vi +1 /etc/lilo.conf
+   ```
+
+4. Press **Shift+O** (capital letter O). This opens a new line above the current line and puts `vi` in insert mode. Type exactly:
+
+   ```text
+   append="noapic"
+   ```
+
+5. Press **Esc**, type `:wq`, and press **Enter**.
+6. Check the saved line and apply the configuration:
+
+   ```sh
+   head -5 /etc/lilo.conf
+   /sbin/lilo
+   ```
+
+7. Our `/sbin/lilo` output included `Added linux *` and `Added linux-up`. If yours reports an error, resolve it before rebooting. After a successful update, run `reboot` and let the default entry start.
+
+## Verify the installation
+
+In the **Red Hat console**, run:
+
+```sh
+cat /etc/redhat-release
+rpm -q wu-ftpd
+rpm -q anonftp
+```
+
+| Check | What our VM reported |
 |---|---|
-| The guest reached login after a normal reboot. | The disk installation and saved boot option worked together. |
-| RPM reported `wu-ftpd-2.6.0-3` and `anonftp-3.0-3`. | We can identify the exact packages. Red Hat's fixed build was also called 2.6.0, so the suffix matters. |
-| A connection to `127.0.0.1` inside Red Hat returned `230 Guest login ok`. | Anonymous login worked locally inside the guest. |
-| A line sent through the guest's serial port appeared in WSL. | We had a communication path for observing guest output while keeping the guest's network adapter disabled with `-nic none`. |
+| Operating system | Red Hat Linux release 6.2 (Zoot) |
+| FTP server package | `wu-ftpd-2.6.0-3` |
+| Anonymous FTP support | `anonftp-3.0-3` |
+| FTP login to `127.0.0.1` inside Red Hat | `230 Guest login ok, access restrictions apply.` |
+| Address assigned to Red Hat's `eth0` | `10.0.2.15` |
 
-FTP access from WSL and experimental reproduction of the vulnerability remain unverified. The shutdown and backup steps in the setup guide let a teammate keep a known working disk before making further changes. Git tracks the guide and results; the ISO and VM disks stay outside the repository.
+## Shut down and back up the VM
+
+In **Red Hat**, if you are logged in as an ordinary user, run `su -` and enter the VM's root password. Then run:
+
+```sh
+shutdown -h now
+```
+
+Wait for the halt message and close QEMU. In **Windows Command Prompt**, save a backup of the powered-off disk:
+
+```cmd
+cd /d "%USERPROFILE%\wuftpd-lab"
+if not exist redhat62-clean.qcow2 copy /b redhat62.qcow2 redhat62-clean.qcow2
+```
+
+This keeps the first backup if one already exists. Keep the ISO, virtual disks, and passwords outside the Git repository.
+
+[QEMU command-line reference](https://www.qemu.org/docs/master/system/invocation.html)
